@@ -131,11 +131,11 @@ class CardCreator:
                 "w", suffix=".json", delete=False
             )
             json.dump(component_strings, components_file)
-            components_file.seek(0)
+            components_file.close()
         if data is not None:
             data_file = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
             json.dump(data, data_file)
-            data_file.seek(0)
+            data_file.close()
 
         executable = sys.executable
         cmd = [

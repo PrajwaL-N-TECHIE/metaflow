@@ -69,6 +69,11 @@ class SidecarSubProcess(object):
         self._process = None
         self._poller = None
 
+        # Windows-specific attributes
+        self._is_windows = platform.system() == "Windows"
+        self._write_thread = None
+        self._write_queue = None
+
         # Retry counts when needing to send a MUST_SEND message
         self._send_mustsend_remaining_tries = 0
         # Keep track of the `mustsend` across restarts
@@ -84,31 +89,13 @@ class SidecarSubProcess(object):
             and self._worker_type.startswith(NULL_SIDECAR_PREFIX)
         ) or (platform.system() == "Darwin" and sys.version_info < (3, 0)):
             # If on darwin and running python 2 disable sidecars
-            # there is a bug with importing poll from select in some cases
-            #
-            # TODO: Python 2 shipped by Anaconda allows for
-            # `from select import poll`. We can consider enabling sidecars
-            # for that distribution if needed at a later date.
             self._poller = NullPoller()
             self._process = None
             self._logger("No sidecar started")
-        elif platform.system() == "Windows":
-            self._poller = NullPoller()
-            self._process = None
-            self._logger("No sidecar started (Windows)")
         else:
             self._starting = True
-            try:
-                from select import poll
-            except ImportError:
-                self._poller = NullPoller()
-                self._process = None
-                self._logger("No sidecar started (poll not available)")
-                return
-
-            python_version = sys.executable
             cmdline = [
-                python_version,
+                sys.executable,
                 "-u",
                 os.path.dirname(__file__) + "/sidecar_worker.py",
                 self._worker_type,
@@ -119,10 +106,25 @@ class SidecarSubProcess(object):
             self._process = self._start_subprocess(cmdline)
 
             if self._process is not None:
-                if fcntl:
+                if self._is_windows:
+                    # On Windows, we use a background thread to handle non-blocking writes
+                    # since select.poll and fcntl are not available for pipes.
+                    from queue import Queue
+
+                    self._write_queue = Queue()
+                    self._write_thread = threading.Thread(
+                        target=self._windows_write_loop, name="SidecarWriteThread"
+                    )
+                    self._write_thread.daemon = True
+                    self._write_thread.start()
+                    self._logger("Sidecar started (Windows threaded I/O)")
+                elif fcntl:
+                    from select import poll
+
                     fcntl.fcntl(self._process.stdin, F_SETFL, O_NONBLOCK)
                     self._poller = poll()
                     self._poller.register(self._process.stdin.fileno(), select.POLLOUT)
+                    self._logger("Sidecar started (Unix poll-based I/O)")
                 else:
                     # fallback to Null sidecar if fcntl is not available
                     self._logger("fcntl not available, disabling sidecar")
@@ -132,12 +134,29 @@ class SidecarSubProcess(object):
                 self._logger("Unable to start subprocess")
                 self._poller = NullPoller()
 
+    def _windows_write_loop(self):
+        while self._process and self._process.poll() is None:
+            try:
+                msg_ser = self._write_queue.get(timeout=1)
+                try:
+                    self._process.stdin.write(msg_ser)
+                    self._process.stdin.flush()
+                except (OSError, BrokenPipeError):
+                    self._logger("Sidecar pipe broken (Windows loop)")
+                    break
+            except:
+                # Timeout on queue.get, just loop and check process status
+                continue
+
     def kill(self):
         try:
             msg = Message(MessageTypes.SHUTDOWN, None)
             self._emit_msg(msg)
         except:
             pass
+        if self._process:
+            self._process.kill()
+            self._process = None
 
     def send(self, msg, retries=3, thread_safe_send=False):
         if msg.msg_type == MessageTypes.MUST_SEND:
@@ -240,6 +259,11 @@ class SidecarSubProcess(object):
                 return False
 
     def _write_bytes(self, msg_ser):
+        if self._is_windows:
+            if self._write_queue:
+                self._write_queue.put(msg_ser)
+            return
+
         written_bytes = 0
         while written_bytes < len(msg_ser):
             # self._logger("Sent %d out of %d bytes" % (written_bytes, len(msg_ser)))
@@ -260,10 +284,10 @@ class SidecarSubProcess(object):
         # If the previous message had an error, we want to prepend a "\n" to this message
         # to maximize the chance of this message being valid (for example, if the
         # previous message only partially sent for whatever reason, we want to "clear" it)
-        msg = msg.serialize()
+        msg_raw = msg.serialize()
         if self._prev_message_error:
-            msg = "\n" + msg
-        msg_ser = msg.encode("utf-8")
+            msg_raw = "\n" + msg_raw
+        msg_ser = (msg_raw + "\n").encode("utf-8")
 
         # If threadsafe send is enabled, we will use a lock to ensure that only one thread
         # can send a message at a time. This is to avoid interleaving of messages.
