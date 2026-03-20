@@ -159,22 +159,66 @@ def resolve_card(
 
 
 @contextmanager
-def timeout(time):
-    # Register a function to raise a TimeoutError on the signal.
-    signal.signal(signal.SIGALRM, raise_timeout)
-    # Schedule the signal to be sent after ``time``.
-    signal.alarm(time)
+def timeout(time_limit):
+    import platform
 
-    try:
-        yield
-    finally:
-        # Unregister the signal so that it won't be triggered
-        # if the timeout is not reached.
-        signal.signal(signal.SIGALRM, signal.SIG_IGN)
+    if platform.system() == "Windows":
+        t = _WindowsTimeout(time_limit)
+        t.start()
+        try:
+            yield
+        finally:
+            t.stop()
+    else:
+        # Register a function to raise a TimeoutError on the signal.
+        signal.signal(signal.SIGALRM, raise_timeout)
+        # Schedule the signal to be sent after ``time``.
+        signal.alarm(time_limit)
+
+        try:
+            yield
+        finally:
+            # Unregister the signal so that it won't be triggered
+            # if the timeout is not reached.
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, signal.SIG_IGN)
 
 
 def raise_timeout(signum, frame):
     raise TimeoutError
+
+
+class _WindowsTimeout(object):
+    def __init__(self, secs):
+        self._secs = secs
+        import threading
+
+        self._main_thread_id = threading.get_ident()
+        self._timer = None
+
+    def start(self):
+        import threading
+
+        self._timer = threading.Timer(self._secs, self._timeout_handler)
+        self._timer.start()
+
+    def stop(self):
+        if self._timer:
+            self._timer.cancel()
+
+    def _timeout_handler(self):
+        import ctypes
+
+        # Inject TimeoutError into the main thread.
+        res = ctypes.pythonapi.PyThreadState_SetAsyncExc(
+            ctypes.c_long(self._main_thread_id), ctypes.py_object(TimeoutError)
+        )
+        if res == 0:
+            pass
+        elif res != 1:
+            ctypes.pythonapi.PyThreadState_SetAsyncExc(
+                ctypes.c_long(self._main_thread_id), None
+            )
 
 
 def list_available_cards(

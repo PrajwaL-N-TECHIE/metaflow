@@ -70,32 +70,91 @@ class TimeoutDecorator(StepDecorator):
         if ubf_context != UBF_CONTROL and retry_count <= max_user_code_retries:
             # enable timeout only when executing user code
             self.step_name = step_name
-            signal.signal(signal.SIGALRM, self._sigalrm_handler)
-            signal.alarm(self.secs)
+            import platform
+
+            if platform.system() == "Windows":
+                self._timer = _WindowsTimeout(self.secs, self._timeout_handler)
+                self._timer.start()
+            else:
+                signal.signal(signal.SIGALRM, self._sigalrm_handler)
+                signal.alarm(self.secs)
 
     def task_post_step(
         self, step_name, flow, graph, retry_count, max_user_code_retries
     ):
-        signal.alarm(0)
+        import platform
+
+        if platform.system() == "Windows":
+            if hasattr(self, "_timer"):
+                self._timer.stop()
+        else:
+            signal.alarm(0)
+
+    def _timeout_msg(self):
+        return "Step {step_name} timed out after {hours} hours, " "{minutes} minutes, {seconds} seconds".format(
+            step_name=self.step_name, **self.attributes
+        )
 
     def _sigalrm_handler(self, signum, frame):
+        self._timeout_handler()
+
+    def _timeout_handler(self):
         def pretty_print_stack():
             for line in traceback.format_stack():
                 if "timeout_decorator.py" not in line:
                     for part in line.splitlines():
                         yield ">  %s" % part
 
-        msg = (
-            "Step {step_name} timed out after {hours} hours, "
-            "{minutes} minutes, {seconds} seconds".format(
-                step_name=self.step_name, **self.attributes
-            )
-        )
+        msg = self._timeout_msg()
         self.logger(msg)
         raise TimeoutException(
             "%s\nStack when the timeout was raised:\n%s"
             % (msg, "\n".join(pretty_print_stack()))
         )
+
+
+class _WindowsTimeout(object):
+    def __init__(self, secs, handler_func):
+        self._secs = secs
+        self._handler_func = handler_func
+        self._timer = None
+        import threading
+
+        self._main_thread_id = threading.get_ident()
+
+    def start(self):
+        import threading
+
+        self._timer = threading.Timer(self._secs, self._timeout_handler)
+        self._timer.start()
+
+    def stop(self):
+        if self._timer:
+            self._timer.cancel()
+
+    def _timeout_handler(self):
+        import ctypes
+
+        # Inject TimeoutException into the main thread.
+        # We define a wrapper that calls the handler_func if we can,
+        # but PyThreadState_SetAsyncExc only takes an exception class.
+        # So we define a custom exception class that calls the handler.
+        handler_func = self._handler_func
+
+        class _InternalTimeoutException(Exception):
+            def __init__(self):
+                handler_func()
+
+        res = ctypes.pythonapi.PyThreadState_SetAsyncExc(
+            ctypes.c_long(self._main_thread_id),
+            ctypes.py_object(_InternalTimeoutException),
+        )
+        if res == 0:
+            pass
+        elif res != 1:
+            ctypes.pythonapi.PyThreadState_SetAsyncExc(
+                ctypes.c_long(self._main_thread_id), None
+            )
 
 
 def get_run_time_limit_for_task(step_decos):
