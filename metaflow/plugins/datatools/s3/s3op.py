@@ -265,7 +265,7 @@ def worker(result_file_name, queue, mode, s3config):
                                     tmp, resp["Body"], sz, DOWNLOAD_MAX_CHUNK
                                 )
                             tmp.close()
-                            os.rename(tmp.name, url.local)
+                            os.replace(tmp.name, url.local)
                         except client_error as err:
                             tmp.close()
                             os.unlink(tmp.name)

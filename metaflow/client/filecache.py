@@ -270,7 +270,7 @@ class FileCache(object):
         try:
             tmpfile.write(value)
             tmpfile.flush()
-            os.rename(tmpfile.name, path)
+            os.replace(tmpfile.name, path)
         except:  # noqa E722
             os.unlink(tmpfile.name)
             raise

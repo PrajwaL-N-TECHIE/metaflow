@@ -612,7 +612,7 @@ class LocalMetadataProvider(MetadataProvider):
                 mode="w", dir=os.path.dirname(filepath), delete=False
             ) as f:
                 json.dump(data, f)
-            os.rename(f.name, filepath)
+            os.replace(f.name, filepath)
         finally:
             # clean up in case anything goes wrong
             if f and os.path.isfile(f.name):

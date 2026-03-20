@@ -119,7 +119,7 @@ class LocalStorage(DataStoreStorage):
         try:
             with os.fdopen(fd, mode) as f:
                 f.write(data)
-            os.rename(tmp_path, full_path)
+            os.replace(tmp_path, full_path)
             success = True
         finally:
             if not success:

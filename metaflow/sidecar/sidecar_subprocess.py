@@ -1,14 +1,21 @@
 from __future__ import print_function
 
 import subprocess
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import select
 import os
 import sys
 import platform
 
-from fcntl import F_SETFL
-from os import O_NONBLOCK
+if fcntl:
+    from fcntl import F_SETFL
+    from os import O_NONBLOCK
+else:
+    F_SETFL = None
+    O_NONBLOCK = None
 
 from .sidecar_messages import Message, MessageTypes
 from ..debug import debug
@@ -85,9 +92,19 @@ class SidecarSubProcess(object):
             self._poller = NullPoller()
             self._process = None
             self._logger("No sidecar started")
+        elif platform.system() == "Windows":
+            self._poller = NullPoller()
+            self._process = None
+            self._logger("No sidecar started (Windows)")
         else:
             self._starting = True
-            from select import poll
+            try:
+                from select import poll
+            except ImportError:
+                self._poller = NullPoller()
+                self._process = None
+                self._logger("No sidecar started (poll not available)")
+                return
 
             python_version = sys.executable
             cmdline = [
@@ -102,9 +119,14 @@ class SidecarSubProcess(object):
             self._process = self._start_subprocess(cmdline)
 
             if self._process is not None:
-                fcntl.fcntl(self._process.stdin, F_SETFL, O_NONBLOCK)
-                self._poller = poll()
-                self._poller.register(self._process.stdin.fileno(), select.POLLOUT)
+                if fcntl:
+                    fcntl.fcntl(self._process.stdin, F_SETFL, O_NONBLOCK)
+                    self._poller = poll()
+                    self._poller.register(self._process.stdin.fileno(), select.POLLOUT)
+                else:
+                    # fallback to Null sidecar if fcntl is not available
+                    self._logger("fcntl not available, disabling sidecar")
+                    self._poller = NullPoller()
             else:
                 # unable to start subprocess, fallback to Null sidecar
                 self._logger("Unable to start subprocess")

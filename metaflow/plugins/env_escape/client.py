@@ -1,4 +1,7 @@
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import gc
 import os
 import importlib
@@ -179,11 +182,16 @@ class Client(object):
         # Make PIPEs non-blocking; this is helpful to be able to
         # order the messages properly
         for f in (self._server_process.stdout, self._server_process.stderr):
-            fl = fcntl.fcntl(f, fcntl.F_GETFL)
-            fcntl.fcntl(f, fcntl.F_SETFL, fl | os.O_NONBLOCK)
+            if fcntl:
+                fl = fcntl.fcntl(f, fcntl.F_GETFL)
+                fcntl.fcntl(f, fcntl.F_SETFL, fl | os.O_NONBLOCK)
+            else:
+                self._logger("fcntl not available, cannot set non-blocking mode")
 
         # Set up poller
         with self._poller_lock:
+            if not hasattr(select, "poll"):
+                raise NotImplementedError("select.poll is not supported on Windows")
             self._poller = select.poll()
             self._poller.register(self._server_process.stdout, select.POLLIN)
             self._poller.register(self._server_process.stderr, select.POLLIN)

@@ -4,7 +4,10 @@ import time
 import asyncio
 import tempfile
 import select
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 from contextlib import contextmanager
 from subprocess import CalledProcessError
 from typing import Any, Dict, TYPE_CHECKING, ContextManager, Tuple
@@ -65,6 +68,8 @@ def temporary_fifo() -> ContextManager[Tuple[str, int]]:
     """
     with tempfile.TemporaryDirectory() as temp_dir:
         path = os.path.join(temp_dir, "fifo")
+        if not hasattr(os, "mkfifo"):
+            raise NotImplementedError("FIFO is not supported on Windows")
         os.mkfifo(path)
         # Blocks until the write side is opened unless in non-blocking mode
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
@@ -108,6 +113,8 @@ def read_from_fifo_when_ready(
         content to the FIFO.
     """
     content = bytearray()
+    if not hasattr(select, "poll"):
+        raise NotImplementedError("select.poll is not supported on Windows")
     poll = select.poll()
     poll.register(fifo_fd, select.POLLIN)
     while True:
@@ -133,8 +140,9 @@ def read_from_fifo_when_ready(
                 # We got data! Now switch to blocking mode for guaranteed complete reads.
                 # In blocking mode, read() won't return 0 until writer closes AND all
                 # kernel buffers are drained - this is POSIX guaranteed.
-                flags = fcntl.fcntl(fifo_fd, fcntl.F_GETFL)
-                fcntl.fcntl(fifo_fd, fcntl.F_SETFL, flags & ~os.O_NONBLOCK)
+                if fcntl:
+                    flags = fcntl.fcntl(fifo_fd, fcntl.F_GETFL)
+                    fcntl.fcntl(fifo_fd, fcntl.F_SETFL, flags & ~os.O_NONBLOCK)
 
                 # Now do blocking reads until true EOF
                 while True:

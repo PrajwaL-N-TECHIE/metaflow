@@ -9,7 +9,10 @@ from __future__ import print_function
 import json
 import os
 import sys
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import re
 import tempfile
 import time
@@ -2349,7 +2352,8 @@ class Worker(object):
         # read just what's available in the pipe buffer
         for fileobj, buf in self._logs.values():
             fileno = fileobj.fileno()
-            fcntl.fcntl(fileno, fcntl.F_SETFL, os.O_NONBLOCK)
+            if fcntl:
+                fcntl.fcntl(fileno, fcntl.F_SETFL, os.O_NONBLOCK)
             try:
                 while self.read_logline(fileno):
                     pass
